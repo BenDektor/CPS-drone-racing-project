@@ -1,0 +1,29 @@
+[project]
+name = "prj"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "bitSheriff", email = "root@bitsheriff.dev" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "flatbuffers>=26.12.11",
+    "flax>=0.12.12",
+    "gymnax>=1.1.0",
+    "jax>=0.11.2",
+    "matplotlib>=3.11.2",
+    "mlflow>=3.18.2",
+    "numpy>=2.5.5",
+    "optax>=0.2.9",
+    "rerun-sdk>=0.47.0",
+    "scipy>=1.18.1",
+    "tqdm>=4.70.2",
+]
+
+[project.scripts]
+prj = "prj:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
