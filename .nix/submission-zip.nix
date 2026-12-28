@@ -1,5 +1,9 @@
 # `nix build .#submission` - zips the whole prj/ directory for TUWEL upload.
-{ pkgs, prjDir }:
+{
+  pkgs,
+  prjDir,
+  rollout,
+}:
 pkgs.stdenv.mkDerivation {
   pname = "sfcps-prj-submission";
   version = "1";
@@ -15,6 +19,7 @@ pkgs.stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
+    cp -f --no-preserve=mode "${rollout}/rollout.rrd" ./rollout.rrd
     mkdir -p "$out"
     zip -r "$out/sfcps-prj-submission.zip" . -x '*/__pycache__/*' '*.pyc'
     runHook postInstall

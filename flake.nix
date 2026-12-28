@@ -13,8 +13,12 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         pythonEnv = import ./.nix/python-env.nix { inherit pkgs; };
+        rollout = import ./.nix/rollout.nix {
+          inherit pkgs pythonEnv;
+          prjDir = ./.;
+        };
         submission = import ./.nix/submission-zip.nix {
-          inherit pkgs;
+          inherit pkgs rollout;
           prjDir = ./.;
         };
         task2App = pkgs.writeShellApplication {
@@ -30,7 +34,7 @@
       in
       {
         packages = {
-          inherit submission;
+          inherit rollout submission;
           default = submission;
         };
 
