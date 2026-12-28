@@ -31,6 +31,9 @@ Gate input:
 
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
+
 import numpy as np
 import rerun as rr
 
@@ -308,3 +311,86 @@ def visualize_state_action_sequence(
     #
 
     raise NotImplementedError("TODO: implement trajectory + per-step logging")
+
+
+# Default track gates: [id, x, y, z, qw, qx, qy, qz]
+DEFAULT_GATES = np.array(
+    [
+        [0, 12.500000, 2.000000, 1.350000, -0.707107, 0.000000, 0.000000, 0.707107],
+        [1, 6.500000, 6.000000, 1.350000, -0.382684, 0.000000, 0.000000, 0.923879],
+        [2, 5.500000, 14.000000, 1.350000, -0.258819, 0.000000, 0.000000, 0.965926],
+        [3, 2.500000, 24.000000, 1.350000, 0.000000, 0.000000, 0.000000, 1.000000],
+        [4, 7.500000, 30.000000, 1.350000, -0.642788, 0.000000, 0.000000, 0.766044],
+        [8, 18.500000, 22.000000, 1.350000, -0.087155, 0.000000, 0.000000, 0.996195],
+        [9, 20.500000, 14.000000, 1.350000, 0.087155, 0.000000, 0.000000, 0.996195],
+        [10, 18.500000, 6.000000, 1.350000, 0.382684, 0.000000, 0.000000, 0.923879],
+    ],
+    dtype=np.float32,
+)
+
+
+def _load_rollout(path: Path) -> list[tuple[np.ndarray, np.ndarray]]:
+    data = np.load(path, allow_pickle=True)
+    if data.ndim == 0 and isinstance(data.item(), dict):
+        d = data.item()
+        if "sequence" in d:
+            data = d["sequence"]
+        elif "states" in d and "actions" in d:
+            return [
+                (np.asarray(x, dtype=np.float32), np.asarray(u, dtype=np.float32))
+                for x, u in zip(d["states"], d["actions"])
+            ]
+    if isinstance(data, np.ndarray) and data.ndim == 2 and data.shape[1] == 25:
+        return [
+            (np.asarray(row[:21], dtype=np.float32), np.asarray(row[21:25], dtype=np.float32))
+            for row in data
+        ]
+    return [
+        (np.asarray(x, dtype=np.float32), np.asarray(u, dtype=np.float32))
+        for x, u in data
+    ]
+
+
+def _make_dummy_rollout(num_steps: int = 10) -> list[tuple[np.ndarray, np.ndarray]]:
+    seq: list[tuple[np.ndarray, np.ndarray]] = []
+    for t in range(num_steps):
+        x = np.zeros(21, dtype=np.float32)
+        x[0:3] = [18.6 - 0.1 * t, 2.0, 0.1 + 0.05 * t]
+        x[9:13] = [1.0, 0.0, 0.0, 0.0]
+        x[20] = 24.0
+        u = np.array([0.0, 0.0, 0.0, -1.0], dtype=np.float32)
+        seq.append((x, u))
+    return seq
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Visualize a drone rollout with Rerun.")
+    parser.add_argument(
+        "--rollout",
+        type=Path,
+        default=None,
+        help="Path to rollout .npy file (defaults to example_rollout.npy if present).",
+    )
+    parser.add_argument(
+        "--out",
+        type=str,
+        default="rollout.rrd",
+        help="Output .rrd recording path (default: rollout.rrd).",
+    )
+    args = parser.parse_args()
+
+    default_rollout = Path("example_rollout.npy")
+    if args.rollout is not None:
+        if not args.rollout.exists():
+            raise FileNotFoundError(f"Rollout file not found: {args.rollout}")
+        sequence = _load_rollout(args.rollout)
+        print(f"Loaded {len(sequence)} steps from {args.rollout}")
+    elif default_rollout.exists():
+        sequence = _load_rollout(default_rollout)
+        print(f"Loaded {len(sequence)} steps from {default_rollout}")
+    else:
+        print(f"{default_rollout} not found; using a short dummy rollout for testing.")
+        sequence = _make_dummy_rollout()
+
+    visualize_state_action_sequence(sequence, DEFAULT_GATES, recording_path=args.out)
+    print(f"Wrote {args.out}")

@@ -17,11 +17,28 @@
           inherit pkgs;
           prjDir = ./.;
         };
+        task2App = pkgs.writeShellApplication {
+          name = "task2";
+          text = ''
+            if [[ ! -f rerun_viz.py ]]; then
+              echo "Error: rerun_viz.py not found in current directory ($PWD)." >&2
+              exit 1
+            fi
+            exec ${pythonEnv}/bin/python rerun_viz.py "$@"
+          '';
+        };
       in
       {
         packages = {
           inherit submission;
           default = submission;
+        };
+
+        apps = {
+          task2 = {
+            type = "app";
+            program = "${task2App}/bin/task2";
+          };
         };
 
         devShells.default = pkgs.mkShell {
