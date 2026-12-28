@@ -235,11 +235,29 @@ def _log_scalar(path: str, value: float) -> None:
     rr.log(path, rr.Scalars(np.array([value], dtype=np.float32)))
 
 
-# Visualization function to be implemented
+# NOTE: thats the main function
+# Simulator timestep (100 Hz)
+SIM_DT = 0.01
+
+# Motor colors: front motors highlighted in orange-red, rear motors in cyan-blue
+_MOTOR_COLORS = np.array(
+    [
+        [255, 90, 40],   # front-left
+        [255, 90, 40],   # front-right
+        [40, 170, 255],  # rear-left
+        [40, 170, 255],  # rear-right
+    ],
+    dtype=np.uint8,
+)
+_CAMERA_RAY_LENGTH = 0.6
+
+
+# Visualization function
 def visualize_state_action_sequence(
         sequence: list[tuple[np.ndarray, np.ndarray]],
         gates: np.ndarray,
         recording_path: str = "rollout.rrd",
+        app_id: str = "flytrack_viz",
 ) -> None:
     """
     Visualize a rollout using Rerun and write it to `recording_path`.
@@ -251,14 +269,15 @@ def visualize_state_action_sequence(
       gates: array of gates, shape (N, >=8) with rows
         [gate_id, cx, cy, cz, qw, qx, qy, qz, ...]
       recording_path: output .rrd file
+      app_id: rerun application id
     """
     if len(sequence) == 0:
         raise ValueError("Empty sequence")
 
-    rr.init("flytrack_viz", spawn=False)
+    rr.init(app_id, spawn=False)
     rr.save(recording_path)
 
-    # Static scene: world frame + gates
+    # Static scene: world frame (+x forward, +y left, +z up) + gates
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
 
     gates = np.asarray(gates, dtype=np.float32)
@@ -267,9 +286,13 @@ def visualize_state_action_sequence(
 
     gate_centers = gates[:, 1:4].astype(np.float32)
     gate_quats = gates[:, 4:8].astype(np.float32)
+    gate_labels = [f"Gate {int(row[0])}" for row in gates]
 
-    # Optionally log gate centers
-    rr.log("world/gates/centers", rr.Points3D(gate_centers), static=True)
+    rr.log(
+        "world/gates/centers",
+        rr.Points3D(gate_centers, labels=gate_labels, radii=0.12),
+        static=True,
+    )
 
     outer_size = 2.7
     inner_size = 1.5
@@ -282,35 +305,64 @@ def visualize_state_action_sequence(
             static=True,
         )
 
-    # TODO: Trajectory visualization
-    # TODO:
-    #   - Extract positions p_t from each state x_t (hint: p_t = x_t[0:3])
-    #   - Build a (T, 3) array and log it as a polyline:
-    #       rr.log("world/trajectory", rr.LineStrips3D([positions]), static=True)
-    #
-    # positions = ...
-    # rr.log("world/trajectory", rr.LineStrips3D([positions]), static=True)
+    # Normalize sequence items once and log full 3D trajectory polyline
+    parsed_sequence: list[tuple[np.ndarray, np.ndarray]] = []
+    for t, (x, u) in enumerate(sequence):
+        x_arr = np.asarray(x, dtype=np.float32).reshape(-1)
+        u_arr = np.asarray(u, dtype=np.float32).reshape(-1)
+        if x_arr.shape != (21,):
+            raise ValueError(f"Step {t}: expected state x of shape (21,), got {x_arr.shape}")
+        if u_arr.shape != (4,):
+            raise ValueError(f"Step {t}: expected action u of shape (4,), got {u_arr.shape}")
+        parsed_sequence.append((x_arr, u_arr))
 
-    # TODO: Per-step logging (drone + time series)
-    #   For each step t:
-    #     - set a time axis (sequence index):
-    #         rr.set_time("step", sequence=t)
-    #     - unpack x into:
-    #         pos = x[0:3]
-    #         quat = x[9:13]         # [qw,qx,qy,qz]
-    #         vel = x[3:6]
-    #         body_rates = x[13:16]  # [wx,wy,wz]
-    #     - convert quat -> Euler:
-    #         euler = quat_to_euler_rpy(quat)
-    #     - draw drone model:
-    #         motors_world, arms, cam_dir_world = _drone_body_points_world(pos, euler)
-    #         rr.log("world/drone/motors", rr.Points3D(...))
-    #         rr.log("world/drone/arms", rr.LineStrips3D(...))
-    #     - log scalars:
-    #         speed = ||vel||, angular_speed = ||body_rates||, and the 4 action components
-    #
+    positions = np.stack([x[0:3] for x, _ in parsed_sequence], axis=0).astype(np.float32)
+    rr.log("world/trajectory", rr.LineStrips3D([positions]), static=True)
 
-    raise NotImplementedError("TODO: implement trajectory + per-step logging")
+    # Per-step dynamic logging: drone body pose + kinematic/action time series
+    for t, (x, u) in enumerate(parsed_sequence):
+        rr.set_time("step", sequence=t)
+        rr.set_time("sim_time", duration=t * SIM_DT)
+
+        pos = x[0:3]
+        vel = x[3:6]
+        quat = x[9:13]  # [qw, qx, qy, qz], body -> world
+        body_rates = x[13:16]  # [wx, wy, wz] rad/s
+        battery_v = float(x[20])
+
+        euler = quat_to_euler_rpy(quat)
+        motors_world, arms, cam_dir_world = _drone_body_points_world(pos, euler)
+
+        rr.log(
+            "world/drone/motors",
+            rr.Points3D(motors_world, colors=_MOTOR_COLORS, radii=0.045),
+        )
+        rr.log(
+            "world/drone/arms",
+            rr.LineStrips3D(arms, radii=0.015),
+        )
+        rr.log(
+            "world/drone/camera_ray",
+            rr.Arrows3D(
+                origins=pos[None, :],
+                vectors=(cam_dir_world * _CAMERA_RAY_LENGTH)[None, :],
+                colors=np.array([[255, 220, 0]], dtype=np.uint8),
+                radii=0.015,
+            ),
+        )
+
+        # Time-series scalars
+        speed = float(np.linalg.norm(vel))
+        angular_speed = float(np.linalg.norm(body_rates))
+        _log_scalar("metrics/speed", speed)
+        _log_scalar("metrics/angular_speed", angular_speed)
+        _log_scalar("metrics/altitude", float(pos[2]))
+        _log_scalar("metrics/battery_v", battery_v)
+
+        _log_scalar("actions/roll", float(u[0]))
+        _log_scalar("actions/pitch", float(u[1]))
+        _log_scalar("actions/yaw", float(u[2]))
+        _log_scalar("actions/thrust", float(u[3]))
 
 
 # Default track gates: [id, x, y, z, qw, qx, qy, qz]
@@ -329,6 +381,10 @@ DEFAULT_GATES = np.array(
 )
 
 
+# Maximum acro angular rates (deg/s) for reconstructing omega from compact 22-col rollouts
+_MAX_ACRO_RATES_DEG = np.array([618.0, 618.0, 120.0], dtype=np.float32)
+
+
 def _load_rollout(path: Path) -> list[tuple[np.ndarray, np.ndarray]]:
     data = np.load(path, allow_pickle=True)
     if data.ndim == 0 and isinstance(data.item(), dict):
@@ -340,25 +396,72 @@ def _load_rollout(path: Path) -> list[tuple[np.ndarray, np.ndarray]]:
                 (np.asarray(x, dtype=np.float32), np.asarray(u, dtype=np.float32))
                 for x, u in zip(d["states"], d["actions"])
             ]
-    if isinstance(data, np.ndarray) and data.ndim == 2 and data.shape[1] == 25:
-        return [
-            (np.asarray(row[:21], dtype=np.float32), np.asarray(row[21:25], dtype=np.float32))
-            for row in data
-        ]
+    if isinstance(data, np.ndarray) and data.ndim == 2:
+        if data.shape[1] == 25:
+            return [
+                (np.asarray(row[:21], dtype=np.float32), np.asarray(row[21:25], dtype=np.float32))
+                for row in data
+            ]
+        if data.shape[1] == 22:
+            # Compact format (as in Moodle's example_rollout.npy):
+            # [pos(3), vel(3), acc(3), quat(4), u_prev(4), battery_V(1), u(4)]
+            max_rates_rad = np.deg2rad(_MAX_ACRO_RATES_DEG).astype(np.float32)
+            seq: list[tuple[np.ndarray, np.ndarray]] = []
+            for row in np.asarray(data, dtype=np.float32):
+                x = np.empty(21, dtype=np.float32)
+                x[0:13] = row[0:13]
+                x[13:16] = row[13:16] * max_rates_rad
+                x[16:20] = row[13:17]
+                x[20] = row[17]
+                u = row[18:22].copy()
+                seq.append((x, u))
+            return seq
     return [
         (np.asarray(x, dtype=np.float32), np.asarray(u, dtype=np.float32))
         for x, u in data
     ]
 
 
-def _make_dummy_rollout(num_steps: int = 10) -> list[tuple[np.ndarray, np.ndarray]]:
+def _make_dummy_rollout(num_steps: int = 100) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Generate a smooth synthetic rollout from the start pad toward Gate 0 for quick testing."""
     seq: list[tuple[np.ndarray, np.ndarray]] = []
+    start = np.array([18.6, 2.0, 0.2], dtype=np.float32)
+    target = np.array([11.5, 2.0, 1.35], dtype=np.float32)
     for t in range(num_steps):
+        s = t / max(num_steps - 1, 1)
+        pos = start + s * (target - start)
+        pos[1] += 0.4 * np.sin(2.0 * np.pi * s)
+        pos[2] += 0.2 * np.sin(np.pi * s)
+
+        vel = (target - start) / (num_steps * SIM_DT)
+        vel[1] += 0.4 * (2.0 * np.pi / (num_steps * SIM_DT)) * np.cos(2.0 * np.pi * s)
+
+        # Facing -x (yaw = pi) with gentle pitch/roll modulation
+        yaw = np.pi + 0.15 * np.cos(2.0 * np.pi * s)
+        cy, sy = np.cos(0.5 * yaw), np.sin(0.5 * yaw)
+        q = np.array([cy, 0.0, 0.0, sy], dtype=np.float32)
+
+        omega = np.array(
+            [0.3 * np.sin(2.0 * np.pi * s), 0.2 * np.cos(2.0 * np.pi * s), -0.3 * np.sin(2.0 * np.pi * s)],
+            dtype=np.float32,
+        )
+        u = np.array(
+            [
+                0.15 * np.sin(2.0 * np.pi * s),
+                0.2 * np.cos(2.0 * np.pi * s),
+                -0.1 * np.sin(2.0 * np.pi * s),
+                0.25 + 0.1 * np.sin(np.pi * s),
+            ],
+            dtype=np.float32,
+        )
+
         x = np.zeros(21, dtype=np.float32)
-        x[0:3] = [18.6 - 0.1 * t, 2.0, 0.1 + 0.05 * t]
-        x[9:13] = [1.0, 0.0, 0.0, 0.0]
-        x[20] = 24.0
-        u = np.array([0.0, 0.0, 0.0, -1.0], dtype=np.float32)
+        x[0:3] = pos
+        x[3:6] = vel
+        x[9:13] = q
+        x[13:16] = omega
+        x[16:20] = u
+        x[20] = 24.0 - (t * SIM_DT) / 60.0
         seq.append((x, u))
     return seq
 
