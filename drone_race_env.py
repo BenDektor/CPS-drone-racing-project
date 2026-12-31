@@ -171,7 +171,33 @@ class DroneRaceEnv:
           - do not always start at gate 0 but slightly after a random gate (strongly recommended)
           - sample domain randomization parameters and store them in EnvState
         """
-        raise NotImplementedError("TODO: implement reset()")
+        rng_pos, rng_yaw = jax.random.split(rng)
+
+        s0, s1, s2 = START_POS + 0.2 * jax.random.normal(rng_pos, shape=(3,), dtype=jnp.float32)
+        s2 = jnp.maximum(s2, 0.1)  # apply minimum height for start
+
+        yaw = jnp.arctan2(ENVIRONMENT[0][2] - s1, ENVIRONMENT[0][1] - s0)
+        yaw = yaw + 0.2 * jax.random.normal(rng_yaw, dtype=jnp.float32)
+
+        #jax.debug.print("yaw = {y}", y=yaw)
+        q0, q1, q2, q3 = yaw_to_quat(yaw).ravel()
+        x0 = jnp.array([
+            s0, s1, s2, # Position (m)
+            0.0, 0.0, 0.0,  # Velocity (m/s)
+            0.0, 0.0, 0.0,  # Acceleration (m/s^2)
+            q0, q1, q2, q3,  # Quaternion orientation
+            0.0, 0.0, 0.0,  # Angular velocity (rad/s)
+            0.0, 0.0, 0.0, 0.0,  # Previous action
+            24.0  # Battery voltage (V)
+        ], dtype=jnp.float32)
+
+        state = EnvState(x=x0, gate_index= jnp.int32(0), step_count= jnp.int32(0))
+
+        obs = self._obs_from_state(state)
+
+        return obs, state
+
+        #raise NotImplementedError("TODO: implement reset()")
 
     def step(self, rng: jax.Array, state: EnvState, action: jax.Array, params):
         """
