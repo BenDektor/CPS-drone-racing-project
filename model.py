@@ -53,8 +53,9 @@ class ModelParameters(NamedTuple):
 
 
 DEFAULT_PARAMS = ModelParameters(
-    tau=jnp.array([0.01, 0.01, 0.01, 0.01], dtype=jnp.float32),  # TODO: replace with fitted values
-    thrust_coeffs=jnp.zeros((6,), dtype=jnp.float32),  # TODO: replace with fitted values
+    tau=jnp.array([0.017, 0.017, 0.03, 0.033255], dtype=jnp.float32),  # TODO: replace with fitted values
+    thrust_coeffs=jnp.array(
+        [-10.27116, 4.3538313, -0.4352738, -12.6647215, 1.5320264, 1.4049091], dtype=jnp.float32),  # TODO: replace with fitted values
 
     max_rate=jnp.array([618.0, 618.0, 120.0], dtype=jnp.float32),
     m=1.0,
@@ -69,7 +70,12 @@ def thrust_polynomial(u_thrust: jax.Array, battery_v: jax.Array, coeffs: jax.Arr
     # TODO: implement as hinted in exercise sheet.
     # Hints:
     # - Keep types as float32.
-    raise NotImplementedError("TODO: implement thrust_polynomial")
+
+    c = coeffs
+    u = u_thrust
+    v = battery_v
+
+    return c[0] + (c[1] * u) + (c[2] * u**2) + (c[3] * u**3) + (c[4] * v) + (c[5] * (u * v))
 
 
 def first_order_delay(u_prev_applied: jax.Array, u_cmd: jax.Array, dt: float, tau: jax.Array) -> jax.Array:
@@ -80,7 +86,11 @@ def first_order_delay(u_prev_applied: jax.Array, u_cmd: jax.Array, dt: float, ta
     # Hints:
     # - tau is shape (4,) and strictly positive.
     # - alpha should be shape (4,) and computed elementwise.
-    raise NotImplementedError("TODO: implement first_order_delay")
+    
+    alpha = 1 - jnp.exp(-dt/tau)
+    u_delay = u_prev_applied + alpha * (u_cmd - u_prev_applied)
+    
+    return u_delay
 
 
 @jax.jit
@@ -117,7 +127,34 @@ def step(x: jax.Array, u: jax.Array, dt: float, params: ModelParameters) -> jax.
     u_prev = x[16:20]
     battery = x[20]
 
-    raise NotImplementedError("TODO: implement step()")
+    # apply first oder delay
+    u_delayed = first_order_delay(u_prev, u, dt, params.tau)
+
+    # map rates
+    w = x[13:16]
+    body_rates = jnp.deg2rad(params.max_rate * u_delayed[0:3])
+
+    # quaternion integration
+    q_next = quat_normalize(q + quat_mul(0.5 * q,  jnp.insert(body_rates, 0, 0) * dt))
+
+    # thrust
+    T = thrust_polynomial(u_delayed[3], battery, params.thrust_coeffs)
+    
+    a_thrust_world = quat_rotate(q, jnp.array([0.0, 0, T/params.m])) + jnp.array([0.0, 0.0, -params.g])
+    
+    vel_next = vel + a_thrust_world * dt
+    pos_next = pos + vel * dt + 0.5 * a_thrust_world * dt**2
+
+    battery_next = battery - dt / 60.0  # 1 V per minute
+    
+    x_next = jnp.concatenate([pos_next,
+                      vel_next,
+                      a_thrust_world,
+                      q_next,
+                      body_rates,
+                      u_delayed,
+                      battery_next[None]])
+    return x_next
 
 
 if __name__ == "__main__":
