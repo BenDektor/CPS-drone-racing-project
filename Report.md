@@ -25,6 +25,14 @@ Opening `rollout.rrd` in Rerun lets us verify coordinate/quaternion sign convent
 
 ### Task 3.1 Implementation of `DroneRaceEnv`
 
+Implemented reset:
+First we split the keys to have one for randimized position and one for randomized yaw angle. After that applying the randomization to the starting position `START_POS` and calculating yaw by using the starting position and the position of the first gate `ENVIRONMENT[0]`.
+Also applying randomization of 0.2 therefore approximately 11 degrees to the orientation. Next calculation the quaterinons with `yaw_to_quat`. After that filling in the calculated `x0` together with 0 for `gate_index`and `step_count`into a new `EnvState`. Using `_obs_from_state`to calculate the new observation from the `EnvState`.
+
+#### OPTIONAL TODOs: 
+ - do not always start at gate 0 but slightly after a random gate (strongly recommended)
+ - sample domain randomization parameters and store them in EnvState 
+
 ### Task 3.2 Train a PPO agent using `purejaxrl`
 
 ### Task 3.3 Experiment tracking with `mlflow`
