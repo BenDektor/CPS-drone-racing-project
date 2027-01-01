@@ -224,7 +224,40 @@ class DroneRaceEnv:
           - Use jax.lax.select for branchless updates (JIT-friendly).
           - Keep all returned arrays as jnp.float32 where possible.
         """
-        raise NotImplementedError("TODO: implement step()")
+        # Clip/squash action to [-1, 1]
+        action = jnp.clip(action, -1, 1)
+
+        # Apply dynamics:
+        x_next = dynamics_step(state.x, action, SIM_DT, params) #dynamics_step has yet to be implemented
+
+         # Gate update
+        gate_pos, _ = get_gate_pose(state.gate_index) # get position of current gate
+        dist = jnp.linalg.norm(x_next[0:3] - gate_pos) # compute distance to current gate in gate frame
+        dist_prev = jnp.linalg.norm(state.x[0:3] - gate_pos) # distance to current gate before the step
+        passed_gate = dist < self.gate_radius # passed_gate = dist < gate_radius
+        gate_index = jax.lax.select(passed_gate, (state.gate_index + 1) % ENVIRONMENT.shape[0], state.gate_index) # if passed_gate: gate_index <- gate_index + 1 (mod num_gates)
+
+        # Reward
+        reward = (self.w_progress * (dist_prev - dist) #progress: decrease in distance-to-current-gate between steps
+                + self.gate_bonus * passed_gate #gate bonus when passed_gate
+                - self.w_control * jnp.sum((action - state.x[16:20]) ** 2)  #control smoothness, penalty when big changes in control
+                #- self.w_speed * jnp.maximum(jnp.linalg.norm(x_next[3:6]) - 15.0, 0.0) ** 2 #penalty for speeds below 15m/s
+                - self.w_altitude * jnp.abs(x_next[2] - gate_pos[2]) # penalty for flying higher or deeper as the current gate center
+        ).astype(jnp.float32)
+
+        # Termination
+        out_of_bounds = jnp.any(x_next[0:3] < BOUNDS[0]) | jnp.any(x_next[0:3] > BOUNDS[1]) | (x_next[2] < 0.0)
+        battery_low = x_next[20] < 22.0 # battery low
+        step_count_new = state.step_count + 1
+        timeout = step_count_new >= self.max_episode_steps #time limit: step_count >= max_episode_steps
+        done = out_of_bounds | battery_low | timeout
+
+        # Build next EnvState and next observation
+        next_state = EnvState(x=x_next, gate_index=gate_index, step_count=step_count_new)
+        info = {"passed_gate": passed_gate, "out_of_bounds": out_of_bounds, "timeout": timeout}
+        return self._obs_from_state(next_state), next_state, reward, done, info
+
+        #raise NotImplementedError("TODO: implement step()")
 
     def _obs_from_state(self, state: EnvState) -> jax.Array:
         """
